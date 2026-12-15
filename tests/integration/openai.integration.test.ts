@@ -40,6 +40,42 @@ describe("OpenAI integration", () => {
     await teardownTestEnvironment(testEnv);
   });
 
+  it("should record usage details for embeddings", async () => {
+    const response = {
+      object: "list",
+      data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2] }],
+      model: "text-embedding-3-small",
+      usage: { prompt_tokens: 8, total_tokens: 8 },
+    };
+    const client = {
+      embeddings: {
+        create: async (_params: unknown) => response,
+      },
+    };
+
+    const traced = observeOpenAI(client, {
+      generationName: "openai-embedding-usage",
+    });
+
+    await expect(
+      traced.embeddings.create({
+        model: "text-embedding-3-small",
+        input: "hello",
+      }),
+    ).resolves.toBe(response);
+
+    await waitForSpanExport(testEnv.mockExporter, 1);
+
+    const span = assertions.expectSpanWithName("openai-embedding-usage");
+    expect(
+      JSON.parse(
+        span.attributes[
+          LangfuseOtelSpanAttributes.OBSERVATION_USAGE_DETAILS
+        ] as string,
+      ),
+    ).toEqual({ input: 8, total: 8 });
+  });
+
   it("should return the response when response metadata exceeds the attribute limit", async () => {
     const response = {
       id: "resp_1",

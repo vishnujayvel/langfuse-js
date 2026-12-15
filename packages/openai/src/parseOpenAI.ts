@@ -195,6 +195,13 @@ export const parseUsageDetailsFromResponse = (
   if (hasCompletionUsage(res)) {
     return parseUsageDetails(res.usage);
   }
+
+  if (hasEmbeddingUsage(res)) {
+    return {
+      input: res.usage.prompt_tokens,
+      total: res.usage.total_tokens,
+    };
+  }
 };
 
 export const parseChunk = (
@@ -249,6 +256,20 @@ function hasCompletionUsage(
       (typeof obj.usage.input_tokens === "number" &&
         typeof obj.usage.output_tokens === "number" &&
         typeof obj.usage.total_tokens === "number"))
+  );
+}
+
+// Embeddings API usage has no completion tokens: { prompt_tokens, total_tokens }
+function hasEmbeddingUsage(
+  obj: any,
+): obj is { usage: OpenAI.CreateEmbeddingResponse.Usage } {
+  return (
+    obj instanceof Object &&
+    "usage" in obj &&
+    obj.usage instanceof Object &&
+    typeof obj.usage.prompt_tokens === "number" &&
+    typeof obj.usage.total_tokens === "number" &&
+    !("completion_tokens" in obj.usage)
   );
 }
 

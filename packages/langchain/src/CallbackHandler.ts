@@ -171,34 +171,6 @@ export class CallbackHandler extends BaseCallbackHandler {
         finalInput = inputs["content"];
       }
 
-      // If there's no parent run, this is a top-level chain execution
-      // and we need to propagate trace attributes
-      if (!parentRunId) {
-        const traceTags = [...new Set([...(tags ?? []), ...this.tags])];
-
-        const traceUserId =
-          metadata &&
-          "langfuseUserId" in metadata &&
-          typeof metadata["langfuseUserId"] === "string"
-            ? metadata["langfuseUserId"]
-            : this.userId;
-
-        const traceSessionId =
-          metadata &&
-          "langfuseSessionId" in metadata &&
-          typeof metadata["langfuseSessionId"] === "string"
-            ? metadata["langfuseSessionId"]
-            : this.sessionId;
-
-        this.traceAttributesMap.set(runId, {
-          tags: traceTags,
-          userId: traceUserId,
-          sessionId: traceSessionId,
-          metadata: this.traceMetadata,
-          version: this.version,
-        });
-      }
-
       this.startAndRegisterOtelSpan({
         runName,
         parentRunId,
@@ -784,9 +756,12 @@ export class CallbackHandler extends BaseCallbackHandler {
       ? this.runMap.get(parentRunId)?.otelSpan.spanContext()
       : undefined;
 
+    // handleAgentAction reuses its chain's runId, which already has attributes
     const traceAttributes =
       this.traceAttributesMap.get(runId) ??
-      (parentRunId ? this.traceAttributesMap.get(parentRunId) : undefined);
+      (parentRunId
+        ? this.traceAttributesMap.get(parentRunId)
+        : this.getRootTraceAttributes(tags, metadata));
     if (traceAttributes) {
       this.traceAttributesMap.set(runId, traceAttributes);
     }
@@ -833,6 +808,22 @@ export class CallbackHandler extends BaseCallbackHandler {
     this.runMap.set(runId, observation);
 
     return observation;
+  }
+
+  private getRootTraceAttributes(
+    tags?: string[],
+    metadata?: Record<string, unknown>,
+  ): PropagateAttributesParams {
+    const userId = metadata?.["langfuseUserId"];
+    const sessionId = metadata?.["langfuseSessionId"];
+
+    return {
+      tags: [...new Set([...(tags ?? []), ...this.tags])],
+      userId: typeof userId === "string" ? userId : this.userId,
+      sessionId: typeof sessionId === "string" ? sessionId : this.sessionId,
+      metadata: this.traceMetadata,
+      version: this.version,
+    };
   }
 
   private handleOtelSpanEnd(params: {

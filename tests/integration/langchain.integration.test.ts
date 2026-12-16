@@ -20,8 +20,10 @@ import {
 } from "@langchain/core/messages";
 import { DynamicTool } from "@langchain/core/tools";
 import type { ChatGeneration } from "@langchain/core/outputs";
+import { Document } from "@langchain/core/documents";
+import { BaseRetriever } from "@langchain/core/retrievers";
 import { RunnableLambda } from "@langchain/core/runnables";
-import { FakeStreamingChatModel } from "@langchain/core/utils/testing";
+import { FakeLLM, FakeStreamingChatModel } from "@langchain/core/utils/testing";
 import { CallbackHandler } from "@langfuse/langchain";
 import { LangfuseOtelSpanAttributes } from "@langfuse/tracing";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
@@ -46,6 +48,14 @@ function getObservationStatusMessage(span: ReadableSpan): string | undefined {
     span.attributes[LangfuseOtelSpanAttributes.OBSERVATION_STATUS_MESSAGE];
 
   return typeof statusMessage === "string" ? statusMessage : undefined;
+}
+
+class StaticRetriever extends BaseRetriever {
+  lc_namespace = ["tests", "retrievers"];
+
+  async _getRelevantDocuments(query: string): Promise<Document[]> {
+    return [new Document({ pageContent: query })];
+  }
 }
 
 describe("LangChain callback handler integration tests", () => {
@@ -407,6 +417,142 @@ describe("LangChain callback handler integration tests", () => {
       expect(
         span.attributes[`${LangfuseOtelSpanAttributes.TRACE_METADATA}.team`],
       ).toBe('"core"');
+    }
+  });
+
+  it.each([
+    {
+      runType: "chat model",
+      invoke: (handler: CallbackHandler) =>
+        new FakeStreamingChatModel({
+          responses: [new AIMessage("Hi!")],
+        }).invoke("Hello", { callbacks: [handler] }),
+    },
+    {
+      runType: "LLM",
+      invoke: (handler: CallbackHandler) =>
+        new FakeLLM({}).invoke("Hello", { callbacks: [handler] }),
+    },
+    {
+      runType: "tool",
+      invoke: (handler: CallbackHandler) =>
+        new DynamicTool({
+          name: "echo",
+          description: "Echo the input",
+          func: async (input: string) => input,
+        }).invoke("Hello", { callbacks: [handler] }),
+    },
+    {
+      runType: "retriever",
+      invoke: (handler: CallbackHandler) =>
+        new StaticRetriever().invoke("Hello", { callbacks: [handler] }),
+    },
+  ])(
+    "should apply trace attributes when the root run is a $runType",
+    async ({ invoke }) => {
+      const handler = new CallbackHandler({
+        sessionId: "session-1",
+        userId: "user-1",
+        tags: ["handler-tag"],
+        traceMetadata: { team: "core" },
+      });
+
+      await invoke(handler);
+
+      await waitForSpanExport(testEnv.mockExporter, 1);
+
+      const [span] = testEnv.mockExporter.exportedSpans;
+      expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_SESSION_ID]).toBe(
+        "session-1",
+      );
+      expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_USER_ID]).toBe(
+        "user-1",
+      );
+      expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_TAGS]).toEqual([
+        "handler-tag",
+      ]);
+      expect(
+        span.attributes[`${LangfuseOtelSpanAttributes.TRACE_METADATA}.team`],
+      ).toBe('"core"');
+    },
+  );
+
+  it("should read session and user ids from metadata on a root chat model run", async () => {
+    const model = new FakeStreamingChatModel({
+      responses: [new AIMessage("Hi!")],
+    });
+
+    await model.invoke("Hello", {
+      callbacks: [new CallbackHandler()],
+      metadata: {
+        langfuseSessionId: "session-from-metadata",
+        langfuseUserId: "user-from-metadata",
+      },
+    });
+
+    await waitForSpanExport(testEnv.mockExporter, 1);
+
+    const [span] = testEnv.mockExporter.exportedSpans;
+    expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_SESSION_ID]).toBe(
+      "session-from-metadata",
+    );
+    expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_USER_ID]).toBe(
+      "user-from-metadata",
+    );
+  });
+
+  it("should read session id and run tags from metadata on a root chain run", async () => {
+    await RunnableLambda.from((input: string) => input).invoke("Hello", {
+      callbacks: [new CallbackHandler({ sessionId: "ctor-session" })],
+      metadata: { langfuseSessionId: "session-from-metadata" },
+      tags: ["run-tag"],
+    });
+
+    await waitForSpanExport(testEnv.mockExporter, 1);
+
+    const [span] = testEnv.mockExporter.exportedSpans;
+    expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_SESSION_ID]).toBe(
+      "session-from-metadata",
+    );
+    expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_TAGS]).toEqual([
+      "run-tag",
+    ]);
+  });
+
+  it("should keep the root chain's trace attributes through an agent action", async () => {
+    const handler = new CallbackHandler({ sessionId: "ctor-session" });
+
+    await handler.handleChainStart(
+      TEST_SERIALIZED,
+      { input: "Hello" },
+      "executor-run",
+      undefined,
+      ["run-tag"],
+      { langfuseSessionId: "session-from-metadata" },
+    );
+    await handler.handleAgentAction(
+      { tool: "echo", toolInput: "Hello", log: "" },
+      "executor-run",
+    );
+    await handler.handleToolStart(
+      TEST_SERIALIZED,
+      "Hello",
+      "tool-run",
+      "executor-run",
+    );
+    await handler.handleToolEnd("Hello", "tool-run");
+    await handler.handleChainEnd({ output: "Hello" }, "executor-run");
+
+    // The agent action span and the tool span; the action replaces the chain's run entry
+    await waitForSpanExport(testEnv.mockExporter, 2);
+
+    for (const span of testEnv.mockExporter.exportedSpans) {
+      expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_SESSION_ID]).toBe(
+        "session-from-metadata",
+      );
+      expect(span.attributes[LangfuseOtelSpanAttributes.TRACE_TAGS]).toEqual([
+        "run-tag",
+      ]);
     }
   });
 

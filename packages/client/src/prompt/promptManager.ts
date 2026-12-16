@@ -90,6 +90,8 @@ export class PromptManager {
    * Supports both text and chat prompts. Chat prompts can include placeholders
    * for dynamic content insertion.
    *
+   * The Langfuse SDK prompt cache is invalidated for all cached versions and labels of `body.name`.
+   *
    * @param body - The prompt data to create
    * @returns Promise that resolves to the appropriate prompt client
    *
@@ -146,6 +148,8 @@ export class PromptManager {
     const promptResponse = await this.apiClient.prompts.create(requestBody, {
       timeoutInSeconds: this.timeoutSeconds,
     });
+
+    this.cache.invalidate(body.name);
 
     if (promptResponse.type === "chat") {
       return new ChatPromptClient(promptResponse);

@@ -21,7 +21,12 @@ import {
 import { DynamicTool } from "@langchain/core/tools";
 import type { ChatGeneration } from "@langchain/core/outputs";
 import { RunnableLambda } from "@langchain/core/runnables";
-import { FakeStreamingChatModel } from "@langchain/core/utils/testing";
+import { BaseRetriever } from "@langchain/core/retrievers";
+import {
+  FakeListChatModel,
+  FakeLLM,
+  FakeStreamingChatModel,
+} from "@langchain/core/utils/testing";
 import { CallbackHandler } from "@langfuse/langchain";
 import { LangfuseOtelSpanAttributes } from "@langfuse/tracing";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
@@ -47,6 +52,28 @@ function getObservationStatusMessage(span: ReadableSpan): string | undefined {
 
   return typeof statusMessage === "string" ? statusMessage : undefined;
 }
+
+class EmptyRetriever extends BaseRetriever {
+  lc_namespace = ["tests"];
+
+  async _getRelevantDocuments() {
+    return [];
+  }
+}
+
+const ROOT_RUNNABLES = [
+  ["chat model", new FakeListChatModel({ responses: ["hi"] })],
+  ["LLM", new FakeLLM({ response: "hi" })],
+  [
+    "tool",
+    new DynamicTool({
+      name: "echo",
+      description: "Echoes the input",
+      func: async (input: string) => input,
+    }),
+  ],
+  ["retriever", new EmptyRetriever()],
+] as const;
 
 describe("LangChain callback handler integration tests", () => {
   let testEnv: TestEnvironment;
@@ -409,6 +436,59 @@ describe("LangChain callback handler integration tests", () => {
       ).toBe('"core"');
     }
   });
+
+  it.each(ROOT_RUNNABLES)(
+    "should set trace attributes when the root run is a %s",
+    async (_, runnable) => {
+      const handler = new CallbackHandler({
+        sessionId: "session-1",
+        userId: "user-1",
+        tags: ["handler-tag"],
+        traceMetadata: { team: "core" },
+      });
+
+      await runnable.invoke("Hello", {
+        callbacks: [handler],
+        tags: ["run-tag"],
+      });
+
+      await waitForSpanExport(testEnv.mockExporter, 1);
+
+      const [span] = testEnv.mockExporter.exportedSpans;
+      expect(span.attributes).toMatchObject({
+        [LangfuseOtelSpanAttributes.TRACE_SESSION_ID]: "session-1",
+        [LangfuseOtelSpanAttributes.TRACE_USER_ID]: "user-1",
+        [LangfuseOtelSpanAttributes.TRACE_TAGS]: ["run-tag", "handler-tag"],
+        [`${LangfuseOtelSpanAttributes.TRACE_METADATA}.team`]: '"core"',
+      });
+    },
+  );
+
+  it.each(ROOT_RUNNABLES)(
+    "should prefer run metadata over handler options when the root run is a %s",
+    async (_, runnable) => {
+      const handler = new CallbackHandler({
+        sessionId: "handler-session",
+        userId: "handler-user",
+      });
+
+      await runnable.invoke("Hello", {
+        callbacks: [handler],
+        metadata: {
+          langfuseSessionId: "run-session",
+          langfuseUserId: "run-user",
+        },
+      });
+
+      await waitForSpanExport(testEnv.mockExporter, 1);
+
+      const [span] = testEnv.mockExporter.exportedSpans;
+      expect(span.attributes).toMatchObject({
+        [LangfuseOtelSpanAttributes.TRACE_SESSION_ID]: "run-session",
+        [LangfuseOtelSpanAttributes.TRACE_USER_ID]: "run-user",
+      });
+    },
+  );
 
   it("should record completion start time from chat model stream events", async () => {
     class StreamEventPreferringHandler extends BaseCallbackHandler {

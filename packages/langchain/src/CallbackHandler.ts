@@ -171,33 +171,7 @@ export class CallbackHandler extends BaseCallbackHandler {
         finalInput = inputs["content"];
       }
 
-      // If there's no parent run, this is a top-level chain execution
-      // and we need to propagate trace attributes
-      if (!parentRunId) {
-        const traceTags = [...new Set([...(tags ?? []), ...this.tags])];
-
-        const traceUserId =
-          metadata &&
-          "langfuseUserId" in metadata &&
-          typeof metadata["langfuseUserId"] === "string"
-            ? metadata["langfuseUserId"]
-            : this.userId;
-
-        const traceSessionId =
-          metadata &&
-          "langfuseSessionId" in metadata &&
-          typeof metadata["langfuseSessionId"] === "string"
-            ? metadata["langfuseSessionId"]
-            : this.sessionId;
-
-        this.traceAttributesMap.set(runId, {
-          tags: traceTags,
-          userId: traceUserId,
-          sessionId: traceSessionId,
-          metadata: this.traceMetadata,
-          version: this.version,
-        });
-      }
+      this.registerRootTraceAttributes(runId, parentRunId, tags, metadata);
 
       this.startAndRegisterOtelSpan({
         runName,
@@ -335,6 +309,8 @@ export class CallbackHandler extends BaseCallbackHandler {
     if (registeredPrompt && parentRunId) {
       this.deregisterLangfusePrompt(parentRunId);
     }
+
+    this.registerRootTraceAttributes(runId, parentRunId, tags, metadata);
 
     this.startAndRegisterOtelSpan({
       type: "generation",
@@ -474,6 +450,8 @@ export class CallbackHandler extends BaseCallbackHandler {
     try {
       this.logger.debug(`Tool start with ID: ${runId}`);
 
+      this.registerRootTraceAttributes(runId, parentRunId, tags, metadata);
+
       this.startAndRegisterOtelSpan({
         type: "tool",
         runId,
@@ -501,6 +479,8 @@ export class CallbackHandler extends BaseCallbackHandler {
   ): Promise<void> {
     try {
       this.logger.debug(`Retriever start with ID: ${runId}`);
+
+      this.registerRootTraceAttributes(runId, parentRunId, tags, metadata);
 
       this.startAndRegisterOtelSpan({
         runId,
@@ -732,6 +712,27 @@ export class CallbackHandler extends BaseCallbackHandler {
 
   private deregisterLangfusePrompt(runId: string): void {
     this.promptToParentRunMap.delete(runId);
+  }
+
+  /** A run without a parent is the root of its trace, whatever its type. */
+  private registerRootTraceAttributes(
+    runId: string,
+    parentRunId?: string,
+    tags?: string[],
+    metadata?: Record<string, unknown>,
+  ): void {
+    if (parentRunId) return;
+
+    const userId = metadata?.["langfuseUserId"];
+    const sessionId = metadata?.["langfuseSessionId"];
+
+    this.traceAttributesMap.set(runId, {
+      tags: [...new Set([...(tags ?? []), ...this.tags])],
+      userId: typeof userId === "string" ? userId : this.userId,
+      sessionId: typeof sessionId === "string" ? sessionId : this.sessionId,
+      metadata: this.traceMetadata,
+      version: this.version,
+    });
   }
 
   private startAndRegisterOtelSpan(params: {
